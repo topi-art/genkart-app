@@ -11,6 +11,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, FileResponse
 import io, json, requests
 from datetime import datetime
+from sqlalchemy import create_engine, Column, String, Integer
+from sqlalchemy.orm import declarative_base, sessionmaker
 from xhtml2pdf import pisa
 from num2words import num2words
 from docx import Document
@@ -190,28 +192,52 @@ async def generate_doc(
                 </body></html>"""
                 pisa.CreatePDF(html, dest=buffer)
 
-            # --- КП ---
-            elif template == "kp":
-                rows = "".join([f"<tr><td style='text-align:center;'>{i+1}</td><td>{s['name']}</td><td style='text-align:center;'>{s.get('unit', 'усл.')}</td><td style='text-align:center;'>{term}</td><td style='text-align:right;'>{format_money(float(s['price'])*int(s['qty']))} руб.</td></tr>" for i, s in enumerate(services)])
-                customer_greeting = customer_director.split()[1] if customer_director and len(customer_director.split()) > 1 else "клиент"
-                greeting = f"Уважаемый {customer_greeting}!" if customer_greeting != "клиент" else "Уважаемый клиент!"
-                
+            # --- АКТ ---
+            elif template == "act":
+                rows = "".join([f"<tr><td style='text-align:center;'>{i+1}</td><td>{s['name']}</td><td style='text-align:center;'>{s.get('unit', 'усл.')}</td><td style='text-align:center;'>{s['qty']}</td><td style='text-align:right;'>{format_money(float(s['price']))}</td><td style='text-align:right;'>{format_money(float(s['price'])*int(s['qty']))}</td></tr>" for i, s in enumerate(services)])
                 html = f"""<html><head><meta charset="utf-8"><style>{CSS_STYLES}</style></head><body>
-                {header_html}
-                <table class="meta"><tr><td style="text-align:right;">Исх. № {dogovor_number} от {date_to_use} г.</td></tr></table>
-                <p style="text-align:right; text-indent:0;"><strong>Кому:</strong><br>Генеральному директору<br>{clean_text(customer_name)}<br>{customer_director}</p>
-                <h1 class="title">Коммерческое предложение<br>на оказание услуг</h1>
-                <p>{greeting} {clean_text(company)} предлагает вам следующие услуги:</p>
-                <table><tr><th style="text-align:center; width: 5%;">№</th><th style="width: 50%;">Наименование услуги</th><th style="text-align:center; width: 10%;">Ед.</th><th style="text-align:center; width: 15%;">Срок</th><th style="text-align:right; width: 20%;">Стоимость</th></tr>{rows}</table>
-                <p style="text-align:right; margin-top: 10px; text-indent: 0;"><strong>Итого: {format_money(total_price)} руб.</strong></p>
-                <div class="signature-block"><strong>С уважением,</strong><br><br>Генеральный директор<br>{clean_text(company)}<br><br><br>_______________ / {director} /</div>
+                <h1 class="title">АКТ СДАЧИ-ПРИЕМКИ ОКАЗАННЫХ УСЛУГ № {smeta_appendix}</h1>
+                <table class="meta"><tr><td style="text-align: left;">г. Москва</td><td style="text-align: right;">{smeta_date_to_use} г.</td></tr></table>
+                <p>Мы, нижеподписавшиеся, представитель Исполнителя <strong>{clean_text(company)}</strong> в лице Генерального директора, с одной стороны, и представитель Заказчика <strong>{clean_text(customer_name)}</strong> в лице Генерального директора, с другой стороны, составили настоящий Акт о том, что Услуги по Договору № {dogovor_number} от {date_to_use} выполнены в полном объеме и в срок.</p>
+                <table><tr><th style="text-align:center; width: 5%;">№</th><th style="width: 40%;">Наименование услуги</th><th style="text-align:center; width: 10%;">Ед.</th><th style="text-align:center; width: 10%;">Кол-во</th><th style="text-align:right; width: 15%;">Цена</th><th style="text-align:right; width: 15%;">Сумма</th></tr>{rows}<tr><td colspan="5" style="text-align:right;font-weight:bold;">Всего к оплате:</td><td style="text-align:right;font-weight:bold;">{format_money(total_price)}</td></tr></table>
+                <p><strong>Всего наименований {len(services)}, на сумму {format_money(total_price)} руб.</strong></p>
+                <p>НДС не облагается (УСН).</p>
+                <p>Претензий по объему, качеству и срокам оказания Услуг Заказчик не имеет.</p>
+                <table style="width: 100%; border: none; margin-top: 40px; text-indent: 0;"><tr>
+                    <td style="border: none; width: 50%; vertical-align: top;"><strong>Исполнитель:</strong><br>{clean_text(company)}<br>ИНН: {inn}<br>Адрес: {clean_text(address)}<br><br>_______________ / {director} /<br>М.П.</td>
+                    <td style="border: none; width: 50%; vertical-align: top;"><strong>Заказчик:</strong><br>{clean_text(customer_name)}<br>ИНН: {customer_inn}<br>Адрес: {clean_text(customer_address)}<br><br>_______________ / {customer_director} /<br>М.П.</td>
+                </tr></table></body></html>"""
+                pisa.CreatePDF(html, dest=buffer)
+
+            # --- СМЕТА ---
+            elif template == "smeta":
+                rows = "".join([f"<tr><td style='text-align:center;'>{i+1}</td><td>{s['name']}</td><td style='text-align:center;'>{s.get('unit', 'усл.')}</td><td style='text-align:center;'>{s['qty']}</td><td style='text-align:right;'>{format_money(float(s['price']))}</td><td style='text-align:right;'>{format_money(float(s['price'])*int(s['qty']))}</td></tr>" for i, s in enumerate(services)])
+                html = f"""<html><head><meta charset="utf-8"><style>{CSS_STYLES}</style></head><body>
+                <table class="meta"><tr><td style="text-align:right;">Приложение № {smeta_appendix} к Договору № {dogovor_number} от {smeta_date_to_use}</td></tr></table>
+                <h1 class="title">Смета № {smeta_appendix}</h1>
+                <table><tr><th style="text-align:center; width: 5%;">№</th><th style="width: 40%;">Наименование</th><th style="text-align:center; width: 10%;">Ед.</th><th style="text-align:center; width: 10%;">Кол-во</th><th style="text-align:right; width: 15%;">Цена</th><th style="text-align:right; width: 15%;">Сумма</th></tr>{rows}<tr><td colspan="5" style="text-align:right;font-weight:bold;">Всего:</td><td style="text-align:right;font-weight:bold;">{format_money(total_price)}</td></tr></table>
+                <p><strong>Всего наименований {len(services)}, на сумму {format_money(total_price)} руб.</strong></p>
+                <p>НДС не облагается (УСН).</p>
+                <table style="width: 100%; border: none; margin-top: 30px; text-indent: 0;"><tr><td style="border: none; width: 50%;"><strong>Исполнитель:</strong><br>{clean_text(company)}<br>ИНН: {inn}<br>Адрес: {clean_text(address)}<br><br>_______________ / {director} /<br>М.П.</td><td style="border: none; width: 50%;"><strong>Заказчик:</strong><br>{clean_text(customer_name)}<br>ИНН: {customer_inn}<br>Адрес: {clean_text(customer_address)}<br><br>_______________ / {customer_director} /<br>М.П.</td></tr></table>
                 </body></html>"""
                 pisa.CreatePDF(html, dest=buffer)
-                
-            # --- СМЕТА / АКТ / ДОГОВОР (Упрощенные, но рабочие) ---
-            else:
-                rows = "".join([f"<tr><td>{s['name']}</td><td>{s['qty']}</td><td>{format_money(float(s['price'])*int(s['qty']))}</td></tr>" for i, s in enumerate(services)])
-                html = f"<html><body>{header_html}<h1 class='title'>{template.upper()}</h1><table><tr><th>Наименование</th><th>Кол-во</th><th>Сумма</th></tr>{rows}</table><p>Итого: {format_money(total_price)} руб.</p></body></html>"
+
+            # --- ДОГОВОР ---
+            elif template == "dogovor":
+                html = f"""<html><head><meta charset="utf-8"><style>{CSS_STYLES}</style></head><body>
+                <h1 class="title">ДОГОВОР ОКАЗАНИЯ УСЛУГ № {dogovor_number}</h1>
+                <table class="meta"><tr><td style="text-align: left;">г. Москва</td><td style="text-align: right;">{date_to_use} г.</td></tr></table>
+                <p>{clean_text(company)}, в лице Генерального директора, действующего на основании Устава, с одной стороны, и {clean_text(customer_name)} (ИНН: {customer_inn}, адрес: {clean_text(customer_address)}), в лице Генерального директора, действующего на основании Устава, с другой стороны, заключили Договор:</p>
+                <div class="section-title">1. ПРЕДМЕТ ДОГОВОРА</div>
+                <p>1.1. Исполнитель обязуется оказать следующие услуги: <strong>{services[0]['name'] if services else 'Услуги'}</strong>.</p>
+                <div class="section-title">2. СТОИМОСТЬ И ПОРЯДОК РАСЧЕТОВ</div>
+                <p>2.1. Общая стоимость Услуг составляет <strong>{format_money(total_price)} руб.</strong></p>
+                <p>2.2. Оплата 100% в течение 3 банковских дней с момента подписания Акта.</p>
+                <div class="section-title">5. РЕКВИЗИТЫ И ПОДПИСИ СТОРОН</div>
+                <table style="width: 100%; border: none; margin-top: 20px; text-indent: 0;"><tr>
+                    <td style="border: none; width: 50%; vertical-align: top;"><strong>Исполнитель:</strong><br>{clean_text(company)}<br>ИНН: {inn}<br>Адрес: {clean_text(address)}<br><br>_______________ / {director} /<br>М.П.</td>
+                    <td style="border: none; width: 50%; vertical-align: top;"><strong>Заказчик:</strong><br>{clean_text(customer_name)}<br>ИНН: {customer_inn}<br>Адрес: {clean_text(customer_address)}<br><br>_______________ / {customer_director} /<br>М.П.</td>
+                </tr></table></body></html>"""
                 pisa.CreatePDF(html, dest=buffer)
 
             buffer.seek(0)
